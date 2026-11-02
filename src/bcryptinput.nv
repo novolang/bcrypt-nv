@@ -25,6 +25,11 @@
 // `password_truncating` is the one call that does what everybody else
 // does, under a name a reviewer sees.
 
+// `bcryptblowfish` is named below without a `use` line: it imports this module,
+// and the pair is refused as a cycle
+// (language/a-package-module-resolves-a-sibling-s-name-that-it-cannot-import).
+use bcrypterr
+
 // A password the key schedule can read: at most 72 bytes, with no zero
 // byte in it.
 //
@@ -63,6 +68,17 @@ pub struct BcryptSalt
     // The sixteen bytes.
     raw: Bytes
 
+// The offset of the first zero byte, or `None` when there is none.
+//
+// A separate pass so that both constructors ask the same question of a
+// password, and so that the refusal can name the offset rather than the
+// byte.
+fn first_zero(text: Bytes) -> ?Int
+    for i in 0..bytes.len(text)
+        if (bytes.byte_at(text, i) ?? 1) == 0
+            return Some(i)
+    None
+
 // A password, or the refusal that says why those bytes are not one.
 //
 // `BcryptPasswordTooLong` above 72 bytes, `BcryptPasswordHasNul` for a
@@ -82,7 +98,14 @@ pub struct BcryptSalt
 //         Err(e) => println(bcrypterr.code(e))   // password-has-nul
 // ```
 pub fn password(text: Bytes) -> Result<BcryptPassword, BcryptError> []
-    todo("bcrypt-nv.bcryptinput.password")
+    match first_zero(text)
+        Some(at) => Err(BcryptPasswordHasNul(at: at))
+        None     =>
+            if bytes.len(text) > BCRYPT_PASSWORD_MAX_BYTES
+                Err(BcryptPasswordTooLong(len: bytes.len(text),
+                                          limit: BCRYPT_PASSWORD_MAX_BYTES))
+            else
+                Ok(BcryptPassword { text: text })
 
 // A password from the first 72 bytes of whatever it was given, which
 // is what every other bcrypt does silently.
@@ -103,13 +126,20 @@ pub fn password(text: Bytes) -> Result<BcryptPassword, BcryptError> []
 //         Err(e) => println(e.message())
 // ```
 pub fn password_truncating(text: Bytes) -> Result<BcryptPassword, BcryptError> []
-    todo("bcrypt-nv.bcryptinput.password_truncating")
+    match first_zero(text)
+        Some(at) => Err(BcryptPasswordHasNul(at: at))
+        None     =>
+            if bytes.len(text) > BCRYPT_PASSWORD_MAX_BYTES
+                Ok(BcryptPassword {
+                    text: bytes.slice(text, 0, BCRYPT_PASSWORD_MAX_BYTES) })
+            else
+                Ok(BcryptPassword { text: text })
 
 // How many bytes of password the schedule will read.
 //
 // At most 72, and exactly what was handed in when it was shorter.
 pub fn password_len(p: BcryptPassword) -> Int []
-    todo("bcrypt-nv.bcryptinput.password_len")
+    bytes.len(p.text)
 
 // The password's bytes.
 //
@@ -117,7 +147,7 @@ pub fn password_len(p: BcryptPassword) -> Int []
 // a re-hash at a higher cost, a second variant — without holding the
 // original string as well.
 pub fn password_bytes(p: BcryptPassword) -> Bytes []
-    todo("bcrypt-nv.bcryptinput.password_bytes")
+    bytes.clone(p.text)
 
 // A salt, or the refusal naming the length that was given.
 //
@@ -135,11 +165,14 @@ pub fn password_bytes(p: BcryptPassword) -> Bytes []
 //         Err(e) => println(bcrypterr.code(e))   // salt-wrong-length
 // ```
 pub fn salt(raw: Bytes) -> Result<BcryptSalt, BcryptError> []
-    todo("bcrypt-nv.bcryptinput.salt")
+    if bytes.len(raw) != BCRYPT_SALT_BYTES
+        Err(BcryptSaltWrongLength(len: bytes.len(raw), want: BCRYPT_SALT_BYTES))
+    else
+        Ok(BcryptSalt { raw: raw })
 
 // The salt's sixteen bytes.
 //
 // What a caller writes into a modular-crypt string, and what a caller
 // that is re-hashing at a higher cost keeps.
 pub fn salt_bytes(s: BcryptSalt) -> Bytes []
-    todo("bcrypt-nv.bcryptinput.salt_bytes")
+    bytes.clone(s.raw)

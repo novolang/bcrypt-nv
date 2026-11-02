@@ -36,6 +36,8 @@
 // prefix I did not recognise" and no function has to decide what to do
 // about one.
 
+use bcrypterr
+
 // Which prefix a hash carries.
 //
 // ```novo
@@ -73,7 +75,7 @@ pub enum BcryptVariant
 //     println(bcryptvariant.prefix_text(bcryptvariant.written_variant()))   // 2b
 // ```
 pub fn written_variant() -> BcryptVariant []
-    todo("bcrypt-nv.bcryptvariant.written_variant")
+    Bcrypt2b
 
 // The text between the two dollar signs: `"2"`, `"2a"`, `"2x"`,
 // `"2y"`, `"2b"`.
@@ -85,7 +87,12 @@ pub fn written_variant() -> BcryptVariant []
 //     println(bcryptvariant.prefix_text(Bcrypt2a))   // 2a
 // ```
 pub fn prefix_text(v: BcryptVariant) -> Str []
-    todo("bcrypt-nv.bcryptvariant.prefix_text")
+    match v
+        Bcrypt2  => "2"
+        Bcrypt2a => "2a"
+        Bcrypt2x => "2x"
+        Bcrypt2y => "2y"
+        Bcrypt2b => "2b"
 
 // The variant that text denotes, or the refusal naming what was
 // found.
@@ -103,7 +110,23 @@ pub fn prefix_text(v: BcryptVariant) -> Str []
 //         Err(e) => println(bcrypterr.code(e))   // unknown-variant
 // ```
 pub fn variant_of_text(text: Str) -> Result<BcryptVariant, BcryptError> []
-    todo("bcrypt-nv.bcryptvariant.variant_of_text")
+    match text
+        "2"  => Ok(Bcrypt2)
+        "2a" => Ok(Bcrypt2a)
+        "2x" => Ok(Bcrypt2x)
+        "2y" => Ok(Bcrypt2y)
+        "2b" => Ok(Bcrypt2b)
+        _    => Err(BcryptUnknownVariant(found: text))
+
+// Whether a variant is one of the three that compute the same thing:
+// the corrected original, PHP's marker after the fix, and OpenBSD's
+// own.
+//
+// They are told apart by what they promise about keys longer than this
+// package accepts, so every password here hashes the same under all
+// three.
+fn agrees_with_2b(v: BcryptVariant) -> Bool
+    v == Bcrypt2a or v == Bcrypt2y or v == Bcrypt2b
 
 // Whether two variants compute the same hash for the same inputs.
 //
@@ -125,7 +148,12 @@ pub fn variant_of_text(text: Str) -> Result<BcryptVariant, BcryptError> []
 //     println("${bcryptvariant.computes_alike(Bcrypt2x, Bcrypt2b)}")   // false
 // ```
 pub fn computes_alike(a: BcryptVariant, b: BcryptVariant) -> Bool []
-    todo("bcrypt-nv.bcryptvariant.computes_alike")
+    if agrees_with_2b(a)
+        agrees_with_2b(b)
+    else if agrees_with_2b(b)
+        false
+    else
+        a == b
 
 // Whether this package will produce a hash under that variant.
 //
@@ -140,4 +168,4 @@ pub fn computes_alike(a: BcryptVariant, b: BcryptVariant) -> Bool []
 //     println("${bcryptvariant.is_writable(Bcrypt2x)}")   // false
 // ```
 pub fn is_writable(v: BcryptVariant) -> Bool []
-    todo("bcrypt-nv.bcryptvariant.is_writable")
+    v == Bcrypt2b

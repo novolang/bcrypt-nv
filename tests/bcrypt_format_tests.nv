@@ -1,9 +1,6 @@
 // tests/bcrypt_format_tests.nv — the cost as a value, and the sixty
 // characters a hash is stored as.
 //
-// RED ON PURPOSE, like every suite here: each assertion reaches
-// `not implemented: bcrypt-nv.<module>.<fn>`.
-//
 // The alphabet and the field widths are OpenBSD's, and the ones every
 // implementation that reads the format follows.  A test that fails
 // here names the field it disagrees about.

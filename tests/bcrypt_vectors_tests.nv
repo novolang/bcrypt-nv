@@ -1,12 +1,6 @@
 // tests/bcrypt_vectors_tests.nv — the published hashes, and the two
 // refusals that make this package different from every other bcrypt.
 //
-// They COMPILE today and they FAIL at run, with `not implemented:
-// bcrypt-nv.<module>.<fn>` from the `todo()` that is each body.  That
-// is the expected state of an interface release: the compiler has
-// checked every signature, every type and every effect row, and
-// nothing else has been checked because there is nothing else yet.
-//
 // WHERE THE VECTORS COME FROM.  The `$2a$` hashes below are from
 // jBCrypt's `BCryptTest`, which is the set the Rust `bcrypt` crate,
 // Python's `bcrypt` and Go's `golang.org/x/crypto/bcrypt` all check

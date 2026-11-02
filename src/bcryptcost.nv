@@ -22,6 +22,8 @@
 // anything; 31 is where `2^cost` stops fitting the arithmetic the
 // algorithm is defined over.
 
+use bcrypterr
+
 // The smallest cost bcrypt admits.  A hash at this cost is cheap for
 // an attacker too; it is here because old stored hashes carry it.
 pub const BCRYPT_COST_MIN = 4
@@ -71,7 +73,11 @@ pub struct BcryptCost
 //         Err(e) => println(bcrypterr.code(e))   // cost-out-of-range
 // ```
 pub fn cost(log_rounds: Int) -> Result<BcryptCost, BcryptError> []
-    todo("bcrypt-nv.bcryptcost.cost")
+    if log_rounds < BCRYPT_COST_MIN or log_rounds > BCRYPT_COST_MAX
+        Err(BcryptCostOutOfRange(cost: log_rounds, lo: BCRYPT_COST_MIN,
+                                 hi: BCRYPT_COST_MAX))
+    else
+        Ok(BcryptCost { log_rounds: log_rounds })
 
 // The cost this package writes when a caller does not choose one.
 //
@@ -84,7 +90,7 @@ pub fn cost(log_rounds: Int) -> Result<BcryptCost, BcryptError> []
 //     println("${bcryptcost.value_of(bcryptcost.default_cost())}")   // 12
 // ```
 pub fn default_cost() -> BcryptCost []
-    todo("bcrypt-nv.bcryptcost.default_cost")
+    BcryptCost { log_rounds: BCRYPT_COST_DEFAULT }
 
 // The exponent a cost holds: the number written into the
 // modular-crypt string.
@@ -96,7 +102,7 @@ pub fn default_cost() -> BcryptCost []
 //     println("${bcryptcost.value_of(bcryptcost.default_cost())}")   // 12
 // ```
 pub fn value_of(c: BcryptCost) -> Int []
-    todo("bcrypt-nv.bcryptcost.value_of")
+    c.log_rounds
 
 // How many times the key schedule runs: `2^cost`.
 //
@@ -110,7 +116,7 @@ pub fn value_of(c: BcryptCost) -> Int []
 //     println("${bcryptcost.rounds_of(bcryptcost.default_cost())}")   // 4096
 // ```
 pub fn rounds_of(c: BcryptCost) -> Int []
-    todo("bcrypt-nv.bcryptcost.rounds_of")
+    1 << c.log_rounds
 
 // The two decimal digits a cost is written as in the modular-crypt
 // string: `"04"` through `"31"`.
@@ -126,7 +132,7 @@ pub fn rounds_of(c: BcryptCost) -> Int []
 //     println(bcryptcost.cost_text(bcryptcost.default_cost()))   // 12
 // ```
 pub fn cost_text(c: BcryptCost) -> Str []
-    todo("bcrypt-nv.bcryptcost.cost_text")
+    str.pad_left(str.from_int(c.log_rounds), 2, "0")
 
 // The cost those two digits denote, or the refusal.
 //
@@ -143,7 +149,22 @@ pub fn cost_text(c: BcryptCost) -> Str []
 //         Err(e) => println(e.message())
 // ```
 pub fn cost_of_text(text: Str) -> Result<BcryptCost, BcryptError> []
-    todo("bcrypt-nv.bcryptcost.cost_of_text")
+    if str.len(text) != 2
+        Err(BcryptMalformed(at: 0, what: "cost"))
+    else
+        let d0 = str.byte_at_or(text, 0, 0)
+        let d1 = str.byte_at_or(text, 1, 0)
+        if d0 < 48 or d0 > 57
+            Err(BcryptMalformed(at: 0, what: "cost"))
+        else if d1 < 48 or d1 > 57
+            Err(BcryptMalformed(at: 1, what: "cost"))
+        else
+            let n = (d0 - 48) * 10 + (d1 - 48)
+            if n < BCRYPT_COST_MIN or n > BCRYPT_COST_MAX
+                Err(BcryptCostOutOfRange(cost: n, lo: BCRYPT_COST_MIN,
+                                         hi: BCRYPT_COST_MAX))
+            else
+                Ok(BcryptCost { log_rounds: n })
 
 // Whether a cost is at least as expensive as another.
 //
@@ -163,4 +184,4 @@ pub fn cost_of_text(text: Str) -> Result<BcryptCost, BcryptError> []
 //             // false — a cost of 10 is below the default of 12
 // ```
 pub fn at_least(c: BcryptCost, floor: BcryptCost) -> Bool []
-    todo("bcrypt-nv.bcryptcost.at_least")
+    c.log_rounds >= floor.log_rounds

@@ -31,6 +31,12 @@
 // the format: a verifier that kept all 24 would disagree with every
 // stored hash in the world.  `bcrypthash` is where the 24 becomes 23.
 
+use std.bytes
+use bcryptcost
+use bcryptinput
+use bcryptvariant
+use bcrypterr
+
 // The characters bcrypt's own base64 uses, in order.
 //
 // Not RFC 4648's.  See the note at the top of this module.
@@ -73,6 +79,117 @@ pub struct BcryptHash
     // The twenty-three stored hash bytes, decoded.
     digest: Bytes
 
+// The alphabet character at an index, and 0 for one past the end.
+//
+// Reading the published constant keeps the alphabet spelled in one
+// place, so a transcription of it cannot drift from this reader.
+fn alphabet_char(i: Int) -> Int
+    str.byte_at_or(BCRYPT_B64_ALPHABET, i, 0)
+
+// Where a character sits in the alphabet, or `None` when it is not in it.
+fn alphabet_index(ch: Int) -> ?Int
+    for i in 0..64
+        if alphabet_char(i) == ch
+            return Some(i)
+    None
+
+// The alphabet index of the character at `at`, and 0 for one outside
+// the alphabet.  The decoder reads it only after `first_outside` has
+// refused every such character.
+fn sextet(text: Str, at: Int) -> Int
+    alphabet_index(str.byte_at_or(text, at, 0)) ?? 0
+
+// The offset of the first character outside the alphabet, or `None`.
+//
+// A whole-string scan before any byte is decoded, so that the refusal
+// can name the character and the offset it was found at.
+fn first_outside(text: Str) -> ?Int
+    for i in 0..str.len(text)
+        if alphabet_index(str.byte_at_or(text, i, 0)) == None
+            return Some(i)
+    None
+
+// The offset of the next dollar sign at or after `from`, or `None`.
+//
+// The variant field is the one field whose width is not fixed, so it
+// is the one field a scan has to find the end of.
+fn dollar_at(text: Str, from: Int) -> ?Int
+    for i in from..str.len(text)
+        if str.byte_at_or(text, i, 0) == '$'
+            return Some(i)
+    None
+
+// How many bytes `n` characters carry: 22 characters is 16 bytes and
+// 31 is 23.
+//
+// Four characters carry three bytes; a final group of two carries one
+// and a group of three carries two.  A group of one is not a length a
+// caller reaches, because `b64_decode` refuses it first.
+fn decoded_len(n: Int) -> Int
+    let rem = n % 4
+    if rem == 2
+        n / 4 * 3 + 1
+    else if rem == 3
+        n / 4 * 3 + 2
+    else
+        n / 4 * 3
+
+// The bytes a run of alphabet characters carries.
+//
+// The caller has already refused characters outside the alphabet and
+// a trailing group of one, so every index read here is in the
+// alphabet and no group is short.
+fn decode_bytes(text: Str, n: Int) -> Bytes
+    var out = bytes.zeros(decoded_len(n))
+    var i = 0
+    var o = 0
+    while i + 3 < n
+        let v = (sextet(text, i) << 18)
+                | (sextet(text, i + 1) << 12)
+                | (sextet(text, i + 2) << 6)
+                | sextet(text, i + 3)
+        bytes.set_u8(out, o, (v >> 16) & 255)
+        bytes.set_u8(out, o + 1, (v >> 8) & 255)
+        bytes.set_u8(out, o + 2, v & 255)
+        o = o + 3
+        i = i + 4
+    let rest = n - i
+    if rest == 2
+        let v = (sextet(text, i) << 6)
+                | sextet(text, i + 1)
+        bytes.set_u8(out, o, (v >> 4) & 255)
+    else if rest == 3
+        let v = (sextet(text, i) << 12)
+                | (sextet(text, i + 1) << 6)
+                | sextet(text, i + 2)
+        bytes.set_u8(out, o, (v >> 10) & 255)
+        bytes.set_u8(out, o + 1, (v >> 2) & 255)
+    out
+
+// A refusal with its offset moved into whole-string coordinates.
+//
+// `b64_decode` and the field readers count from the first character
+// they were handed; a caller of `parse` sees offsets in the string it
+// passed, so every refusal is rebased on its way out.
+fn rebased(e: BcryptError, base: Int) -> BcryptError
+    match e
+        BcryptMalformed(at, what)  => BcryptMalformed(at: at + base, what: what)
+        BcryptBadBase64(at, found) => BcryptBadBase64(at: at + base, found: found)
+        // cov: skip — the two refusals above are the only ones b64_decode and the field readers answer, so this arm guards a future one
+        _                          => e
+
+// A refusal from the cost field, as a fault of the stored string.
+//
+// `cost_of_text` reports a number outside bcrypt's range as
+// `BcryptCostOutOfRange`, which is the right value when a caller chose
+// the number.  In a stored string the field is the fault, and `parse`
+// promises every refusal a field and an offset, so it becomes the
+// malformed cost field it is.
+fn cost_refusal(e: BcryptError, base: Int) -> BcryptError
+    match e
+        BcryptCostOutOfRange(_, _, _) => BcryptMalformed(at: base, what: "cost")
+        _                             => rebased(e, base)
+
 // Encode bytes in bcrypt's alphabet.
 //
 // No padding is written and none is expected: the two fields are
@@ -87,7 +204,32 @@ pub struct BcryptHash
 //     // .................... — 22 characters, all the first alphabet letter
 // ```
 pub fn b64_encode(raw: Bytes) -> Str []
-    todo("bcrypt-nv.bcryptmcf.b64_encode")
+    let n = bytes.len(raw)
+    let sb = str.builder_new_cap(b64_chars_for(n))
+    var i = 0
+    while i + 3 <= n
+        let b0 = bytes.byte_at(raw, i) ?? 0
+        let b1 = bytes.byte_at(raw, i + 1) ?? 0
+        let b2 = bytes.byte_at(raw, i + 2) ?? 0
+        str.builder_append_char(sb, alphabet_char(b0 >> 2))
+        str.builder_append_char(sb, alphabet_char(((b0 & 3) << 4) | (b1 >> 4)))
+        str.builder_append_char(sb, alphabet_char(((b1 & 15) << 2) | (b2 >> 6)))
+        str.builder_append_char(sb, alphabet_char(b2 & 63))
+        i = i + 3
+    let rest = n - i
+    if rest == 1
+        let b0 = bytes.byte_at(raw, i) ?? 0
+        str.builder_append_char(sb, alphabet_char(b0 >> 2))
+        str.builder_append_char(sb, alphabet_char((b0 & 3) << 4))
+    else if rest == 2
+        let b0 = bytes.byte_at(raw, i) ?? 0
+        let b1 = bytes.byte_at(raw, i + 1) ?? 0
+        str.builder_append_char(sb, alphabet_char(b0 >> 2))
+        str.builder_append_char(sb, alphabet_char(((b0 & 3) << 4) | (b1 >> 4)))
+        str.builder_append_char(sb, alphabet_char((b1 & 15) << 2))
+    let out = str.builder_to_str(sb)
+    str.builder_drop(sb)
+    out
 
 // Decode bcrypt's alphabet, or refuse naming the character and the
 // offset.
@@ -107,7 +249,16 @@ pub fn b64_encode(raw: Bytes) -> Str []
 //         Err(e) => println(bcrypterr.code(e))   // bad-base64
 // ```
 pub fn b64_decode(text: Str) -> Result<Bytes, BcryptError> []
-    todo("bcrypt-nv.bcryptmcf.b64_decode")
+    let n = str.len(text)
+    let last = str.byte_at_or(text, n - 1, 0)
+    match first_outside(text)
+        Some(bad) =>
+            Err(BcryptBadBase64(at: bad, found: str.from_byte(str.byte_at_or(text, bad, 0))))
+        None      =>
+            if n % 4 == 1
+                Err(BcryptBadBase64(at: n - 1, found: str.from_byte(last)))
+            else
+                Ok(decode_bytes(text, n))
 
 // How many characters `n` bytes encode to in this alphabet.
 //
@@ -121,7 +272,7 @@ pub fn b64_decode(text: Str) -> Result<Bytes, BcryptError> []
 //     println("${bcryptmcf.b64_chars_for(16)}")   // 22
 // ```
 pub fn b64_chars_for(n: Int) -> Int []
-    todo("bcrypt-nv.bcryptmcf.b64_chars_for")
+    (n * 4 + 2) / 3
 
 // Parse a stored string into its four fields.
 //
@@ -139,7 +290,37 @@ pub fn b64_chars_for(n: Int) -> Int []
 //         Err(e) => println("${bcrypterr.format_offset(e)}")   // 0
 // ```
 pub fn parse(text: Str) -> Result<BcryptHash, BcryptError> []
-    todo("bcrypt-nv.bcryptmcf.parse")
+    let n = str.len(text)
+    if n < 5 or str.byte_at_or(text, 0, 0) != '$'
+        return Err(BcryptMalformed(at: 0, what: "prefix"))
+    let v_end = match dollar_at(text, 1)
+        Some(found) => found
+        None        =>
+            return Err(BcryptMalformed(at: 1, what: "prefix"))
+    let variant = bcryptvariant.variant_of_text(str.slice(text, 1, v_end))!
+    if str.byte_at_or(text, v_end + 3, 0) != '$'
+        return Err(BcryptMalformed(at: v_end + 3, what: "cost"))
+    let cost = match bcryptcost.cost_of_text(str.slice(text, v_end + 1, v_end + 3))
+        Err(e) =>
+            return Err(cost_refusal(e, v_end + 1))
+        Ok(c)  => c
+    let fields = v_end + 4
+    if n - fields != BCRYPT_SALT_CHARS + BCRYPT_HASH_CHARS
+        return Err(BcryptMalformed(at: fields, what: "salt"))
+    let raw_salt = match b64_decode(str.slice(text, fields, fields + BCRYPT_SALT_CHARS))
+        Err(e)  =>
+            return Err(rebased(e, fields))
+        Ok(raw) => raw
+    let s = match bcryptinput.salt(raw_salt)
+        // cov: skip — twenty-two alphabet characters decode to sixteen bytes, which is the one length salt accepts
+        Err(e) =>
+            return Err(rebased(e, fields))
+        Ok(s)  => s
+    let digest = match b64_decode(str.slice(text, fields + BCRYPT_SALT_CHARS, n))
+        Err(e) =>
+            return Err(rebased(e, fields + BCRYPT_SALT_CHARS))
+        Ok(d)  => d
+    hash_value(variant, cost, s, digest)
 
 // Render a parsed hash back to its sixty characters.
 //
@@ -157,18 +338,19 @@ pub fn parse(text: Str) -> Result<BcryptHash, BcryptError> []
 //         Err(e) => println(e.message())
 // ```
 pub fn render(h: BcryptHash) -> Str []
-    todo("bcrypt-nv.bcryptmcf.render")
+    "$" + bcryptvariant.prefix_text(h.variant) + "$" + bcryptcost.cost_text(h.cost)
+        + "$" + b64_encode(h.salt.raw) + b64_encode(h.digest)
 
 // The variant a parsed hash carries.
 pub fn variant_of(h: BcryptHash) -> BcryptVariant []
-    todo("bcrypt-nv.bcryptmcf.variant_of")
+    h.variant
 
 // The cost a parsed hash carries.
 //
 // What a deployment raising its cost compares against its own floor,
 // so that it can re-hash on the next successful login.
 pub fn cost_of(h: BcryptHash) -> BcryptCost []
-    todo("bcrypt-nv.bcryptmcf.cost_of")
+    h.cost
 
 // The salt a parsed hash carries.
 //
@@ -176,7 +358,7 @@ pub fn cost_of(h: BcryptHash) -> BcryptCost []
 // the salt is stored in the string beside the hash and why it comes
 // back out as the checked value the schedule takes.
 pub fn salt_of(h: BcryptHash) -> BcryptSalt []
-    todo("bcrypt-nv.bcryptmcf.salt_of")
+    h.salt
 
 // The twenty-three stored hash bytes.
 //
@@ -184,7 +366,7 @@ pub fn salt_of(h: BcryptHash) -> BcryptSalt []
 // `bcrypthash.verify` already does; this accessor is for a caller
 // doing something else with them.
 pub fn digest_of(h: BcryptHash) -> Bytes []
-    todo("bcrypt-nv.bcryptmcf.digest_of")
+    bytes.clone(h.digest)
 
 // A hash value from its four fields, without parsing a string.
 //
@@ -192,4 +374,7 @@ pub fn digest_of(h: BcryptHash) -> Bytes []
 // builds to check `render` against a known string.
 pub fn hash_value(v: BcryptVariant, c: BcryptCost, s: BcryptSalt,
                   digest: Bytes) -> Result<BcryptHash, BcryptError> []
-    todo("bcrypt-nv.bcryptmcf.hash_value")
+    if bytes.len(digest) != BCRYPT_STORED_HASH_BYTES
+        Err(BcryptMalformed(at: 0, what: "hash"))
+    else
+        Ok(BcryptHash { variant: v, cost: c, salt: s, digest: digest })

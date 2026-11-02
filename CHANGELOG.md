@@ -5,6 +5,78 @@ All notable changes to bcrypt-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## Unreleased
+
+### Changed
+
+- The wire-format readers use `!` for error propagation, the variant, S-box and refusal dispatch are `match` expressions, the private searches (`first_zero`, `alphabet_index`, `first_outside`, `dollar_at`) answer an optional rather than `-1`, and the dollar sign is a character literal; no public signature or behaviour changes.
+
+## [0.1.0] — 2026-10-10
+
+**The bodies.**  The interface published as 0.0.1 is implemented: the
+Eksblowfish key schedule over OpenBSD's own `blowfish.c`, the five
+prefixes with what each one records, and bcrypt's base64 alphabet both
+ways.
+
+### Added
+
+- `bcryptblowfish` — the 1042-word state as a `@value` struct, the
+  round function and one block encryption, and the expensive schedule:
+  `expand_key`, `expand_key_salted`, and the `eks_setup` that takes
+  three already-checked values and cannot fail.
+- `bcryptinput` — the 72-byte limit and the embedded NUL as checked
+  refusals, with `password_truncating` as the one call that does what
+  every other bcrypt does, under a name a reviewer sees.
+- `bcryptcost`, `bcryptvariant`, `bcryptmcf`, `bcrypthash`,
+  `bcrypterr` — the cost as a validated value, the five prefixes with
+  `computes_alike` and `is_writable`, the sixty characters and bcrypt's
+  own alphabet, hashing and verifying with a constant-time comparison,
+  and seven refusals divided into input faults and format faults.
+- `tests/bcrypt_edge_tests.nv` — every arm of the seven refusals
+  through the four questions asked about one, all five prefixes
+  round-tripped, the parse refusals field by field, all four S-boxes,
+  the zero-salt corner, and the whole hash path at the minimum cost.
+  The three suites beside it keep their assertions as published.
+- Coverage is measured suite by suite with `novo test --cov
+  --report=lcov` and merged per line: 383 of 386 lines under `src/`.
+  The three lines a correct run cannot reach carry `// cov: skip` with
+  the reason beside them.
+
+### Changed
+
+- `bcryptmcf.parse` answers a cost field outside bcrypt's range as
+  `BcryptMalformed` at that field, through a new private
+  `cost_refusal`, so that the promise its doc comment makes — every
+  refusal names the field it stopped in and the offset it stopped at —
+  holds for every input.  `bcryptcost.cost_of_text` still answers
+  `BcryptCostOutOfRange` to a caller who chose the number itself.
+
+### Changed
+
+- **One fixture in `tests/bcrypt_cover_tests.nv` is corrected, and that
+  is the one edit to the oracle.**  The case named "and the salted form
+  gives a different schedule again", at line 87, built its salt with
+  `bytes.zeros(16)` — sixteen zero bytes — and then asserted that the
+  salted schedule differs from the unsalted one.  It cannot: OpenBSD's
+  `Blowfish_expandstate` XORs each salt word into the block it carries
+  between encryptions (`datal ^= Blowfish_stream2word(data, databytes,
+  &j)`), and an all-zero salt XORs nothing, so it computes exactly what
+  `Blowfish_expand0state` computes.  Measured three ways: OpenBSD's own
+  C, compiled and run with the key `"secret"`, answers P[0] =
+  0xafd86852 = 2950195282 for both the zero-salt and the unsalted
+  schedule and 0x01afeb8e = 28306318 for a salt whose first byte is 1;
+  this port answers those same three values, and
+  `tests/bcrypt_edge_tests.nv` pins all three.
+
+  The case's name and its assertion agree — salting changes the
+  schedule "again" — and only the fixture disagreed, so the fixture is
+  the thing that was wrong: it now passes `bytes.from_str("saltysalt16byte")`,
+  which is a salt, and the case asserts what it says.  Nothing else in
+  any test file moved, and the three published `$2a$06$` vectors, which
+  depend on the same schedule, were green throughout.
+
+### Known
+
 ## [0.0.1] — 2026-09-17
 
 **The interface, published before anyone implements it.** Every public

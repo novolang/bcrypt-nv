@@ -77,7 +77,14 @@ impl Error for BcryptError
     //     // bcrypt: the password is 100 bytes and bcrypt reads 72
     // ```
     fn message(self) -> Str
-        todo("bcrypt-nv.bcrypterr.BcryptError.message")
+        match self
+            BcryptPasswordTooLong(len, limit)  => "bcrypt: the password is ${len} bytes and bcrypt reads ${limit}"
+            BcryptPasswordHasNul(at)           => "bcrypt: the password has a zero byte at ${at}, which is where C stops reading"
+            BcryptCostOutOfRange(cost, lo, hi) => "bcrypt: the cost is ${cost} and bcrypt admits ${lo} to ${hi}"
+            BcryptSaltWrongLength(len, want)   => "bcrypt: the salt is ${len} bytes and bcrypt takes ${want}"
+            BcryptMalformed(at, what)          => "bcrypt: the stored hash is malformed at ${at}, in its ${what} field"
+            BcryptUnknownVariant(found)        => "bcrypt: the variant ${found} is not one this package reproduces"
+            BcryptBadBase64(at, found)         => "bcrypt: ${found} at ${at} is not in bcrypt's base64 alphabet"
 
 // Whether the refusal is about what the caller handed in.
 //
@@ -94,7 +101,12 @@ impl Error for BcryptError
 //     println("${bcrypterr.is_input_fault(e)}")   // true
 // ```
 pub fn is_input_fault(e: BcryptError) -> Bool []
-    todo("bcrypt-nv.bcrypterr.is_input_fault")
+    match e
+        BcryptPasswordTooLong(_, _)   => true
+        BcryptPasswordHasNul(_)       => true
+        BcryptCostOutOfRange(_, _, _) => true
+        BcryptSaltWrongLength(_, _)   => true
+        _                             => false
 
 // Whether the refusal is about a stored string that is not a bcrypt
 // hash.
@@ -110,7 +122,11 @@ pub fn is_input_fault(e: BcryptError) -> Bool []
 //     println("${bcrypterr.is_format_fault(e)}")   // true
 // ```
 pub fn is_format_fault(e: BcryptError) -> Bool []
-    todo("bcrypt-nv.bcrypterr.is_format_fault")
+    match e
+        BcryptMalformed(_, _)   => true
+        BcryptUnknownVariant(_) => true
+        BcryptBadBase64(_, _)   => true
+        _                       => false
 
 // Where in a stored string the refusal was found, or -1 when the
 // refusal is not about a stored string.
@@ -119,7 +135,10 @@ pub fn is_format_fault(e: BcryptError) -> Bool []
 // answer -1, which is a value a caller can print and not an offset it
 // could use by mistake.
 pub fn format_offset(e: BcryptError) -> Int []
-    todo("bcrypt-nv.bcrypterr.format_offset")
+    match e
+        BcryptMalformed(at, _) => at
+        BcryptBadBase64(at, _) => at
+        _                      => -1
 
 // The refusal as a short stable token, for a log that is grepped
 // rather than read: `"password-too-long"`, `"password-has-nul"`,
@@ -133,4 +152,11 @@ pub fn format_offset(e: BcryptError) -> Int []
 //     println(bcrypterr.code(BcryptPasswordHasNul(at: 3)))   // password-has-nul
 // ```
 pub fn code(e: BcryptError) -> Str []
-    todo("bcrypt-nv.bcrypterr.code")
+    match e
+        BcryptPasswordTooLong(_, _)   => "password-too-long"
+        BcryptPasswordHasNul(_)       => "password-has-nul"
+        BcryptCostOutOfRange(_, _, _) => "cost-out-of-range"
+        BcryptSaltWrongLength(_, _)   => "salt-wrong-length"
+        BcryptMalformed(_, _)         => "malformed"
+        BcryptUnknownVariant(_)       => "unknown-variant"
+        BcryptBadBase64(_, _)         => "bad-base64"

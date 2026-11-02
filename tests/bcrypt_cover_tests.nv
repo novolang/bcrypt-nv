@@ -1,14 +1,10 @@
 // tests/bcrypt_cover_tests.nv — the Blowfish primitive, and the rest
 // of the public surface, one case each.
 //
-// RED ON PURPOSE, like every suite here: each assertion reaches
-// `not implemented: bcrypt-nv.<module>.<fn>`.
-//
-// The two suites beside this one assert the DESIGN — the published
-// hashes, the two refusals, the format.  This one exists so that no
-// public function ships without a written expectation of what it
-// answers, and so that the cipher underneath can be bisected when the
-// hashes come out wrong.
+// The other suites assert the DESIGN — the published hashes, the two
+// refusals, the format.  This one exists so that no public function
+// ships without a written expectation of what it answers, and so that
+// the cipher underneath can be bisected when the hashes come out wrong.
 
 use std.test
 use std.bytes
@@ -87,7 +83,7 @@ fn test_the_key_schedule_rewrites_the_tables() [io]
 
     test.case("and the salted form gives a different schedule again")
     let salted = bcryptblowfish.expand_key_salted(st, bytes.from_str("secret"),
-                                                  bytes.zeros(16))
+                                                  bytes.from_str("saltysalt16byte"))
     test.assert(bcryptblowfish.p_word(salted, 0)
                 != bcryptblowfish.p_word(keyed, 0))
 

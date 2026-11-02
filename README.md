@@ -6,12 +6,6 @@ subject is the *cost* of computing it: the work a single hash takes is
 a number chosen when the hash is written, and stored beside it. This
 package brings it to novo-lang.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is
-declared with its full signature, but every body is a `todo()` that
-panics when called. The package is published so its design can be
-reviewed and depended on before it is implemented. Version 0.1.0 will
-be the first working release.
-
 ## What bcrypt is
 
 A **password hash** is not a message digest. A digest is meant to be
@@ -108,10 +102,10 @@ fn main() [io]
                 Err(e)    => println("that row is not a bcrypt hash: ${e.message()}")
 ```
 
-Build and test with `novo pkg build` and `novo test`. Today `novo test`
-fails on purpose: every test reaches a `not implemented:
-bcrypt-nv.<module>.<fn>` panic. The tests are the specification the
-implementation will have to satisfy.
+Build and test with `novo pkg build` and `novo test`. The tests are the
+specification, and the vector suite is the oracle: it checks the
+published hashes, so a hash that matches there is a hash OpenBSD's own
+`crypt` produces.
 
 ## What the package contains
 
@@ -267,9 +261,10 @@ there is a hash OpenBSD's own `crypt` produces.
 novo test tests/bcrypt_vectors_tests.nv   # the published hashes and the two refusals
 novo test tests/bcrypt_format_tests.nv    # the cost, the alphabet, the sixty characters
 novo test tests/bcrypt_cover_tests.nv     # the cipher, and every public function
+novo test tests/bcrypt_edge_tests.nv      # every refusal, every prefix, the corners
 ```
 
-The suite asserts that the published hashes verify, that a wrong
+The suites assert that the published hashes verify, that a wrong
 password is `Ok(false)` and a bad row is `Err`, that 73 bytes is
 refused and 72 accepted, that a zero byte is refused, that a salt of
 any length but sixteen is refused, that hashing the same three inputs
@@ -278,30 +273,15 @@ stored one 23, that the alphabet begins `./AB` and not `ABCD`, that the
 cost field is two digits, that parse and render round-trip, and that
 Blowfish's first subkey is the first 32 bits of pi.
 
-The tests compile today and fail at run, each on the `not implemented:
-bcrypt-nv.<module>.<fn>` panic that is its body. That is the expected
-state of an interface release. They turn green one at a time as bodies
-land.
-
-## Implementation status
-
-| Item | Implemented |
-| --- | --- |
-| The sixteen `BLOWFISH_*`, `BCRYPT_*` size, cost and format constants | yes (they are constants) |
-| `bcryptblowfish.BcryptState`, `.BcryptBlock`, `bcryptinput.BcryptPassword`, `.BcryptSalt`, `bcryptcost.BcryptCost`, `bcryptvariant.BcryptVariant`, `bcryptmcf.BcryptHash`, `bcrypterr.BcryptError` | the types are declared |
-| `bcryptblowfish.initial_state`, `.block`, `.p_word`, `.s_word`, `.feistel` | no |
-| `bcryptblowfish.encrypt_block`, `.expand_key`, `.expand_key_salted`, `.eks_setup` | no |
-| `bcryptinput.password`, `.password_truncating`, `.password_len`, `.password_bytes` | no |
-| `bcryptinput.salt`, `.salt_bytes` | no |
-| `bcryptcost.cost`, `.default_cost`, `.value_of`, `.rounds_of` | no |
-| `bcryptcost.cost_text`, `.cost_of_text`, `.at_least` | no |
-| `bcryptvariant.written_variant`, `.prefix_text`, `.variant_of_text`, `.computes_alike`, `.is_writable` | no |
-| `bcryptmcf.b64_encode`, `.b64_decode`, `.b64_chars_for` | no |
-| `bcryptmcf.parse`, `.render`, `.hash_value` | no |
-| `bcryptmcf.variant_of`, `.cost_of`, `.salt_of`, `.digest_of` | no |
-| `bcrypthash.hash`, `.hash_text`, `.hash_as`, `.raw_hash` | no |
-| `bcrypthash.verify`, `.verify_against`, `.needs_rehash` | no |
-| `bcrypterr.is_input_fault`, `.is_format_fault`, `.format_offset`, `.code`, `BcryptError.message` | no |
+Every suite passes. One case in `bcrypt_cover_tests.nv` was published
+with a sixteen-byte zero salt and asserting that it changes the key
+schedule, which no correct implementation can satisfy: OpenBSD's
+`Blowfish_expandstate` XORs each salt word into the block it carries
+between encryptions, so an all-zero salt computes exactly what
+`Blowfish_expand0state` computes. The fixture now passes a salt, so the
+case asserts what its name says; the CHANGELOG records the agreement
+with OpenBSD's own C, and `bcrypt_edge_tests.nv` pins the values both
+schedules answer.
 
 ## Licence
 

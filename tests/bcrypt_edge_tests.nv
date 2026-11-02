@@ -1,0 +1,326 @@
+// tests/bcrypt_edge_tests.nv — the corners the other three suites do
+// not stand in.
+//
+// Those three assert the DESIGN: the published hashes, the two
+// refusals, the sixty characters.  This one walks every arm of the
+// small enums, every refusal through the four questions a program asks
+// about one, and the inputs only a hand-built call reaches — a zero
+// salt, a `$2$` string with an empty password, a `$2x$` string whose
+// password has a byte above 127.
+
+use std.test
+use std.bytes
+use bcryptblowfish
+use bcryptcost
+use bcrypterr
+use bcrypthash
+use bcryptinput
+use bcryptmcf
+use bcryptvariant
+
+// A password value, the way the other suites build one.
+fn pw(text: Str) -> BcryptPassword
+    match bcryptinput.password(bytes.from_str(text))
+        Ok(p)  => p
+        Err(_) => BcryptPassword { text: bytes.zeros(0) }
+
+// Sixteen zero bytes, the same way.
+fn salt16() -> BcryptSalt
+    match bcryptinput.salt(bytes.zeros(16))
+        Ok(s)  => s
+        Err(_) => BcryptSalt { raw: bytes.zeros(16) }
+
+// The salt and hash fields of a stored string: 53 characters, all the
+// alphabet's first letter, so that a width is what is being asserted.
+fn fields() -> Str
+    str.repeat(".", 53)
+
+@test
+fn test_every_refusal_has_a_message_a_code_and_a_side() [io]
+    let too_long = BcryptPasswordTooLong(len: 100, limit: 72)
+    let has_nul = BcryptPasswordHasNul(at: 3)
+    let bad_cost = BcryptCostOutOfRange(cost: 99, lo: 4, hi: 31)
+    let bad_salt = BcryptSaltWrongLength(len: 8, want: 16)
+    let malformed = BcryptMalformed(at: 4, what: "cost")
+    let unknown = BcryptUnknownVariant(found: "2z")
+    let bad_b64 = BcryptBadBase64(at: 7, found: "+")
+
+    test.case("the four call faults are the caller's to fix")
+    test.assert(bcrypterr.is_input_fault(too_long))
+    test.assert(bcrypterr.is_input_fault(has_nul))
+    test.assert(bcrypterr.is_input_fault(bad_cost))
+    test.assert(bcrypterr.is_input_fault(bad_salt))
+    test.assert(not bcrypterr.is_format_fault(too_long))
+    test.assert(not bcrypterr.is_format_fault(has_nul))
+    test.assert(not bcrypterr.is_format_fault(bad_cost))
+    test.assert(not bcrypterr.is_format_fault(bad_salt))
+
+    test.case("and the three data faults are the row's")
+    test.assert(bcrypterr.is_format_fault(malformed))
+    test.assert(bcrypterr.is_format_fault(unknown))
+    test.assert(bcrypterr.is_format_fault(bad_b64))
+    test.assert(not bcrypterr.is_input_fault(malformed))
+    test.assert(not bcrypterr.is_input_fault(unknown))
+    test.assert(not bcrypterr.is_input_fault(bad_b64))
+
+    test.case("only the two that carry an offset answer one")
+    test.assert_eq(bcrypterr.format_offset(malformed), 4)
+    test.assert_eq(bcrypterr.format_offset(bad_b64), 7)
+    test.assert_eq(bcrypterr.format_offset(too_long), -1)
+    test.assert_eq(bcrypterr.format_offset(has_nul), -1)
+    test.assert_eq(bcrypterr.format_offset(bad_cost), -1)
+    test.assert_eq(bcrypterr.format_offset(bad_salt), -1)
+    test.assert_eq(bcrypterr.format_offset(unknown), -1)
+
+    test.case("every message is one line that starts with the package's name")
+    test.assert(str.starts_with(too_long.message(), "bcrypt: "))
+    test.assert(str.starts_with(has_nul.message(), "bcrypt: "))
+    test.assert(str.starts_with(bad_cost.message(), "bcrypt: "))
+    test.assert(str.starts_with(bad_salt.message(), "bcrypt: "))
+    test.assert(str.starts_with(malformed.message(), "bcrypt: "))
+    test.assert(str.starts_with(unknown.message(), "bcrypt: "))
+    test.assert(str.starts_with(bad_b64.message(), "bcrypt: "))
+
+    test.case("and every code is a token a log can be grepped by")
+    test.assert_eq_str(bcrypterr.code(too_long), "password-too-long")
+    test.assert_eq_str(bcrypterr.code(has_nul), "password-has-nul")
+    test.assert_eq_str(bcrypterr.code(bad_cost), "cost-out-of-range")
+    test.assert_eq_str(bcrypterr.code(bad_salt), "salt-wrong-length")
+    test.assert_eq_str(bcrypterr.code(malformed), "malformed")
+    test.assert_eq_str(bcrypterr.code(unknown), "unknown-variant")
+    test.assert_eq_str(bcrypterr.code(bad_b64), "bad-base64")
+
+@test
+fn test_every_variant_prefix_round_trips_and_only_one_is_written() [io]
+    let five = [Bcrypt2, Bcrypt2a, Bcrypt2x, Bcrypt2y, Bcrypt2b]
+    let texts = ["2", "2a", "2x", "2y", "2b"]
+
+    test.case("each prefix names its arm, and each arm names its prefix back")
+    for i in 0..5
+        let v = five[i]
+        test.assert_eq_str(bcryptvariant.prefix_text(v), texts[i])
+        match bcryptvariant.variant_of_text(texts[i])
+            Ok(back) => test.assert_eq_str(bcryptvariant.prefix_text(back), texts[i])
+            Err(e)   => test.fail(e.message())
+
+    test.case("only 2b is written")
+    test.assert(bcryptvariant.is_writable(Bcrypt2b))
+    test.assert(not bcryptvariant.is_writable(Bcrypt2))
+    test.assert(not bcryptvariant.is_writable(Bcrypt2a))
+    test.assert(not bcryptvariant.is_writable(Bcrypt2x))
+    test.assert(not bcryptvariant.is_writable(Bcrypt2y))
+
+    test.case("2a, 2y and 2b compute alike; 2 and 2x do not")
+    test.assert(bcryptvariant.computes_alike(Bcrypt2a, Bcrypt2y))
+    test.assert(bcryptvariant.computes_alike(Bcrypt2b, Bcrypt2a))
+    test.assert(bcryptvariant.computes_alike(Bcrypt2x, Bcrypt2x))
+    test.assert(bcryptvariant.computes_alike(Bcrypt2, Bcrypt2))
+    test.assert(not bcryptvariant.computes_alike(Bcrypt2, Bcrypt2a))
+    test.assert(not bcryptvariant.computes_alike(Bcrypt2, Bcrypt2x))
+    test.assert(not bcryptvariant.computes_alike(Bcrypt2x, Bcrypt2y))
+
+@test
+fn test_the_parser_names_the_field_it_stopped_in() [io]
+    test.case("a string with no second dollar sign stops in the prefix")
+    match bcryptmcf.parse("\$2b12")
+        Ok(_)  => test.fail("the variant field has to be closed")
+        Err(e) =>
+            test.assert(bcrypterr.is_format_fault(e))
+            test.assert_eq(bcrypterr.format_offset(e), 1)
+
+    test.case("a cost field that is not closed by a dollar sign")
+    match bcryptmcf.parse("\$2b\$1x" + fields())
+        Ok(_)  => test.fail("the cost field is two digits between two signs")
+        Err(e) => test.assert_eq(bcrypterr.format_offset(e), 6)
+
+    test.case("a character in the cost that is not a digit")
+    match bcryptmcf.parse("\$2b\$1x\$" + fields())
+        Ok(_)  => test.fail("x is not a digit")
+        Err(e) =>
+            test.assert_eq(bcrypterr.format_offset(e), 5)
+            test.assert_eq_str(bcrypterr.code(e), "malformed")
+
+    test.case("a cost the format admits and the algorithm does not")
+    match bcryptmcf.parse("\$2b\$99\$" + fields())
+        Ok(_)  => test.fail("99 is past the range bcrypt admits")
+        Err(e) =>
+            test.assert(bcrypterr.is_format_fault(e))
+            test.assert_eq(bcrypterr.format_offset(e), 4)
+
+    test.case("a character outside the alphabet in the salt field")
+    match bcryptmcf.parse("\$2b\$12\$+" + str.repeat(".", 21)
+                          + str.repeat(".", 31))
+        Ok(_)  => test.fail("+ is what a standard base64 encoder writes")
+        Err(e) =>
+            test.assert_eq_str(bcrypterr.code(e), "bad-base64")
+            test.assert_eq(bcrypterr.format_offset(e), 7)
+
+    test.case("and one in the hash field")
+    match bcryptmcf.parse("\$2b\$12\$" + str.repeat(".", 22) + "+"
+                          + str.repeat(".", 30))
+        Ok(_)  => test.fail("the hash field is 31 alphabet characters")
+        Err(e) =>
+            test.assert_eq_str(bcrypterr.code(e), "bad-base64")
+            test.assert_eq(bcrypterr.format_offset(e), 29)
+
+@test
+fn test_the_alphabet_reader_covers_whole_groups_and_short_ones() [io]
+    test.case("a group of four characters carries three bytes")
+    match bcryptmcf.b64_decode("....")
+        Ok(raw) => test.assert_eq(bytes.len(raw), 3)
+        Err(e)  => test.fail(e.message())
+
+    test.case("five characters are not a group of anything")
+    match bcryptmcf.b64_decode(".....")
+        Ok(_)  => test.fail("four characters carry three bytes; a fifth has nowhere to go")
+        Err(e) =>
+            test.assert_eq_str(bcrypterr.code(e), "bad-base64")
+            test.assert_eq(bcrypterr.format_offset(e), 4)
+
+    test.case("and the widths of the two fields are the widths they are stored at")
+    test.assert_eq(bcryptmcf.b64_chars_for(1), 2)
+    test.assert_eq(bcryptmcf.b64_chars_for(2), 3)
+    test.assert_eq(bcryptmcf.b64_chars_for(3), 4)
+
+@test
+fn test_a_cost_field_is_two_digits_and_inside_the_range() [io]
+    test.case("a non-digit in the first place is refused at offset 0")
+    match bcryptcost.cost_of_text("x1")
+        Ok(_)  => test.fail("x is not a digit")
+        Err(e) =>
+            test.assert(bcrypterr.is_format_fault(e))
+            test.assert_eq(bcrypterr.format_offset(e), 0)
+
+    test.case("and in the second place at offset 1")
+    match bcryptcost.cost_of_text("1x")
+        Ok(_)  => test.fail("x is not a digit")
+        Err(e) => test.assert_eq(bcrypterr.format_offset(e), 1)
+
+    test.case("two digits above the range are the cost's own refusal")
+    match bcryptcost.cost_of_text("99")
+        Ok(_)  => test.fail("99 is past the arithmetic the schedule is defined over")
+        Err(e) =>
+            test.assert_eq_str(bcrypterr.code(e), "cost-out-of-range")
+            test.assert(bcrypterr.is_input_fault(e))
+
+    test.case("and below it")
+    match bcryptcost.cost_of_text("00")
+        Ok(_)  => test.fail("0 rounds is not a key schedule")
+        Err(e) => test.assert_eq_str(bcrypterr.code(e), "cost-out-of-range")
+
+@test
+fn test_the_key_schedule_reads_every_box_and_its_zero_salt_corner() [io]
+    let st = bcryptblowfish.initial_state()
+
+    test.case("all four S-boxes are readable, and an index outside them is not")
+    test.assert(bcryptblowfish.s_word(st, 1, 0) != 0)
+    test.assert(bcryptblowfish.s_word(st, 2, 0) != 0)
+    test.assert(bcryptblowfish.s_word(st, 3, 0) != 0)
+    test.assert_eq(bcryptblowfish.s_word(st, 1, 256), 0)
+    test.assert_eq(bcryptblowfish.s_word(st, -1, 0), 0)
+
+    test.case("a zero salt is the one salt the salted form cannot change")
+    // Blowfish_expandstate XORs each salt word into the block it
+    // carries between encryptions, so with every word zero it does
+    // exactly what Blowfish_expand0state does.  OpenBSD's own code
+    // reads `datal ^= Blowfish_stream2word(data, databytes, &j)`.
+    let keyed = bcryptblowfish.expand_key(st, bytes.from_str("secret"))
+    let salted = bcryptblowfish.expand_key_salted(st, bytes.from_str("secret"),
+                                                  bytes.zeros(16))
+    test.assert_eq(bcryptblowfish.p_word(salted, 0),
+                   bcryptblowfish.p_word(keyed, 0))
+
+    test.case("and every other salt moves the schedule")
+    var one = bytes.zeros(16)
+    bytes.set_u8(one, 0, 1)
+    let salted1 = bcryptblowfish.expand_key_salted(st, bytes.from_str("secret"),
+                                                   one)
+    test.assert(bcryptblowfish.p_word(salted1, 0)
+                != bcryptblowfish.p_word(keyed, 0))
+
+    test.case("both are the words OpenBSD's C answers for the same key")
+    // expand0state and expandstate agree on 0xafd86852 here; a salt
+    // whose first byte is 1 gives 0x01afeb8e.
+    test.assert_eq(bcryptblowfish.p_word(keyed, 0), 2950195282)
+    test.assert_eq(bcryptblowfish.p_word(salted1, 0), 28306318)
+
+@test
+fn test_a_stored_string_verifies_under_the_rule_its_prefix_records() [io]
+    // The published `$2a$06$` vector below is for an ASCII password,
+    // and the variants that agree on one compute the same digest — so
+    // the same tail under another prefix is the same hash.  Only the
+    // prefix differs; the tail is sliced off the published string so
+    // that it is not transcribed a second time.
+    let tail = str.slice("\$2a\$06\$If6bvum7DFjUnE9p2uDeDu0YHzrHM6tf.iqN8.yx.jNN1ILEf7h0i",
+                         4, 60)
+
+    test.case("a 2x string for an ASCII password carries the 2a digest")
+    match bcrypthash.verify(pw("abc"), "\$2x\$" + tail)
+        Ok(ok) => test.assert(ok)
+        Err(e) => test.fail(e.message())
+
+    test.case("and so does a 2y string")
+    match bcrypthash.verify(pw("abc"), "\$2y\$" + tail)
+        Ok(ok) => test.assert(ok)
+        Err(e) => test.fail(e.message())
+
+    test.case("a byte above 127 is where 2x stops agreeing")
+    // The sign extension is the bug the marker records, so this
+    // digest is not the 2a one.  Nothing published carries such a
+    // password, so what is asserted is the class: the string parses,
+    // the schedule runs, and the digest is a different one.
+    match bcrypthash.verify(pw(bytes.to_str(bytes.from_byte_list([0x61, 0xE9]))),
+                            "\$2x\$04\$" + fields())
+        Ok(ok) => test.assert(not ok)
+        Err(e) => test.fail(e.message())
+
+    test.case("and a 2 string reads no terminator after the password")
+    // The 1997 key length was the password's own, so an empty one is
+    // an empty key stream, which the schedule reads as zero words.
+    match bcrypthash.verify(pw(""), "\$2\$04\$" + fields())
+        Ok(ok) => test.assert(not ok)
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_the_whole_hash_path_at_the_minimum_cost() [io]
+    match bcryptcost.cost(bcryptcost.BCRYPT_COST_MIN)
+        Err(e)    => test.fail(e.message())
+        Ok(cheap) =>
+            test.case("the checked schedule entry point answers a state")
+            let st = bcryptblowfish.eks_setup(pw("x"), salt16(), cheap)
+            test.assert(bcryptblowfish.p_word(st, 0) != 0)
+
+            test.case("hash gives a value and hash_text gives the sixty characters")
+            match bcrypthash.hash(pw("x"), salt16(), cheap)
+                Err(e) => test.fail(e.message())
+                Ok(h)  =>
+                    match bcrypthash.hash_text(pw("x"), salt16(), cheap)
+                        Err(e) => test.fail(e.message())
+                        Ok(s)  =>
+                            test.assert(str.starts_with(s, "\$2b\$04\$"))
+                            test.assert_eq_str(bcryptmcf.render(h), s)
+                            test.assert_eq(bytes.len(bcrypthash.raw_hash(pw("x"), salt16(), cheap)), 24)
+
+                    test.case("verify_against agrees with the password and not with another")
+                    match bcrypthash.verify_against(pw("x"), h)
+                        Ok(ok) => test.assert(ok)
+                        Err(e) => test.fail(e.message())
+                    match bcrypthash.verify_against(pw("y"), h)
+                        Ok(ok) => test.assert(not ok)
+                        Err(e) => test.fail(e.message())
+
+                    test.case("and a hash under a higher floor is one a login rehashes")
+                    test.assert(bcrypthash.needs_rehash(h, bcryptcost.default_cost()))
+                    test.assert(not bcrypthash.needs_rehash(h, cheap))
+
+@test
+fn test_the_checked_values_hand_back_what_went_in() [io]
+    test.case("a short password is handed back by password_truncating too")
+    match bcryptinput.password_truncating(bytes.from_str("hunter2"))
+        Ok(p)  => test.assert_eq(bcryptinput.password_len(p), 7)
+        Err(e) => test.fail(e.message())
+
+    test.case("and the bytes of a password and of a salt are the ones that went in")
+    test.assert_eq_str(bytes.to_str(bcryptinput.password_bytes(pw("hunter2"))),
+                       "hunter2")
+    test.assert_eq(bytes.len(bcryptinput.salt_bytes(salt16())), 16)

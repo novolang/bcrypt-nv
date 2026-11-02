@@ -32,6 +32,12 @@
 // and the effect row of each line says which is which.
 
 use std.bytes
+use bcryptblowfish
+use bcryptcost
+use bcryptinput
+use bcryptmcf
+use bcryptvariant
+use bcrypterr
 
 // The string bcrypt encrypts: 24 bytes of ASCII, three Blowfish
 // blocks.
@@ -47,6 +53,76 @@ pub const BCRYPT_MAGIC_ROUNDS = 64
 // Bytes the encryption produces: 24.  The stored string carries 23 of
 // them; see `bcryptmcf`.
 pub const BCRYPT_RAW_HASH_BYTES = 24
+
+// Four bytes of the magic string as one big-endian word.
+//
+// Read out of the string rather than transcribed as a number, so the
+// three plaintext blocks cannot drift from the constant above them.
+fn magic_word(off: Int) -> Int
+    var w = str.byte_at_or(BCRYPT_MAGIC, off, 0)
+    w = (w << 8) | str.byte_at_or(BCRYPT_MAGIC, off + 1, 0)
+    w = (w << 8) | str.byte_at_or(BCRYPT_MAGIC, off + 2, 0)
+    (w << 8) | str.byte_at_or(BCRYPT_MAGIC, off + 3, 0)
+
+// The bytes the key schedule reads for one variant.
+//
+// `Bcrypt2` is the 1997 spelling, whose key length was the password's
+// own length, so its key carries no terminator.  Every variant after
+// it reads one zero byte past the end, which is where a C string ends.
+fn key_material(v: BcryptVariant, raw: Bytes) -> Bytes
+    if v == Bcrypt2
+        bytes.clone(raw)
+    else
+        bytes.concat([raw, bytes.u8(0)])
+
+// The Eksblowfish state one variant computes under.
+//
+// `Bcrypt2x` is the sign-extension bug its marker records; every other
+// variant differs only in the key material `key_material` chooses.
+fn schedule_for(v: BcryptVariant, password: BcryptPassword, salt: BcryptSalt,
+                cost: BcryptCost) -> BcryptState
+    bcryptblowfish.eks_setup_from_key(
+        key_material(v, bcryptinput.password_bytes(password)),
+        bcryptinput.salt_bytes(salt), cost, v == Bcrypt2x)
+
+// The twenty-four bytes one variant's encryption produces.
+//
+// The magic string is three Blowfish blocks, each encrypted
+// `BCRYPT_MAGIC_ROUNDS` times under the same key; the six words come
+// out big-endian, which is the byte order the cipher itself works in.
+fn raw_hash_under(v: BcryptVariant, password: BcryptPassword, salt: BcryptSalt,
+                  cost: BcryptCost) -> Bytes
+    let st = schedule_for(v, password, salt, cost)
+    var b0 = bcryptblowfish.block(magic_word(0), magic_word(4))
+    var b1 = bcryptblowfish.block(magic_word(8), magic_word(12))
+    var b2 = bcryptblowfish.block(magic_word(16), magic_word(20))
+    var round = 0
+    while round < BCRYPT_MAGIC_ROUNDS
+        b0 = bcryptblowfish.encrypt_block(st, b0)
+        b1 = bcryptblowfish.encrypt_block(st, b1)
+        b2 = bcryptblowfish.encrypt_block(st, b2)
+        round = round + 1
+    let out = bytes.concat([bytes.u32_be(b0.l), bytes.u32_be(b0.r),
+                            bytes.u32_be(b1.l), bytes.u32_be(b1.r),
+                            bytes.u32_be(b2.l), bytes.u32_be(b2.r)])
+    out
+
+// Whether the first twenty-three bytes of a raw hash are the stored
+// ones.
+//
+// Every byte is read even after one differs, and the difference is
+// accumulated rather than answered early, so how long the comparison
+// takes does not say where the first difference is.
+fn digest_matches(raw: Bytes, stored: Bytes) -> Bool
+    let n = bytes.len(stored)
+    var diff = 0
+    var i = 0
+    while i < n
+        let got = bytes.byte_at(raw, i) ?? 0
+        let want = bytes.byte_at(stored, i) ?? 0
+        diff = diff | (got ^ want)
+        i = i + 1
+    diff == 0 and n == bcryptmcf.BCRYPT_STORED_HASH_BYTES
 
 // Hash a password with a salt and a cost, and answer the value a
 // stored string is rendered from.
@@ -76,7 +152,7 @@ pub const BCRYPT_RAW_HASH_BYTES = 24
 // ```
 pub fn hash(password: BcryptPassword, salt: BcryptSalt,
             cost: BcryptCost) -> Result<BcryptHash, BcryptError> []
-    todo("bcrypt-nv.bcrypthash.hash")
+    hash_as(bcryptvariant.written_variant(), password, salt, cost)
 
 // Hash a password and answer the sixty characters to store.
 //
@@ -103,7 +179,10 @@ pub fn hash(password: BcryptPassword, salt: BcryptSalt,
 // ```
 pub fn hash_text(password: BcryptPassword, salt: BcryptSalt,
                  cost: BcryptCost) -> Result<Str, BcryptError> []
-    todo("bcrypt-nv.bcrypthash.hash_text")
+    match hash(password, salt, cost)
+        // cov: skip — hash refuses only a digest that is not twenty-three bytes, and the slice above is always twenty-three
+        Err(e) => Err(e)
+        Ok(h)  => Ok(bcryptmcf.render(h))
 
 // Hash a password under a named variant.
 //
@@ -134,7 +213,12 @@ pub fn hash_text(password: BcryptPassword, salt: BcryptSalt,
 // ```
 pub fn hash_as(v: BcryptVariant, password: BcryptPassword, salt: BcryptSalt,
                cost: BcryptCost) -> Result<BcryptHash, BcryptError> []
-    todo("bcrypt-nv.bcrypthash.hash_as")
+    if not bcryptvariant.is_writable(v)
+        Err(BcryptUnknownVariant(found: bcryptvariant.prefix_text(v)))
+    else
+        let raw = raw_hash_under(v, password, salt, cost)
+        bcryptmcf.hash_value(v, cost, salt,
+                             bytes.slice(raw, 0, bcryptmcf.BCRYPT_STORED_HASH_BYTES))
 
 // The twenty-four bytes the encryption produces, before the last one
 // is dropped.
@@ -160,7 +244,7 @@ pub fn hash_as(v: BcryptVariant, password: BcryptPassword, salt: BcryptSalt,
 //                     println("${bytes.len(raw)}")   // 24
 // ```
 pub fn raw_hash(password: BcryptPassword, salt: BcryptSalt, cost: BcryptCost) -> Bytes []
-    todo("bcrypt-nv.bcrypthash.raw_hash")
+    raw_hash_under(bcryptvariant.written_variant(), password, salt, cost)
 
 // Check a password against a stored string.
 //
@@ -188,7 +272,8 @@ pub fn raw_hash(password: BcryptPassword, salt: BcryptSalt, cost: BcryptCost) ->
 //                 Err(e) => println(e.message())
 // ```
 pub fn verify(password: BcryptPassword, stored: Str) -> Result<Bool, BcryptError> []
-    todo("bcrypt-nv.bcrypthash.verify")
+    let h = bcryptmcf.parse(stored)!
+    verify_against(password, h)
 
 // Check a password against an already-parsed hash.
 //
@@ -214,7 +299,9 @@ pub fn verify(password: BcryptPassword, stored: Str) -> Result<Bool, BcryptError
 //                         Err(e) => println(e.message())
 // ```
 pub fn verify_against(password: BcryptPassword, h: BcryptHash) -> Result<Bool, BcryptError> []
-    todo("bcrypt-nv.bcrypthash.verify_against")
+    let raw = raw_hash_under(bcryptmcf.variant_of(h), password,
+                             bcryptmcf.salt_of(h), bcryptmcf.cost_of(h))
+    Ok(digest_matches(raw, bcryptmcf.digest_of(h)))
 
 // Whether a stored hash should be replaced because its cost is below
 // a floor.
@@ -237,4 +324,4 @@ pub fn verify_against(password: BcryptPassword, h: BcryptHash) -> Result<Bool, B
 //         // false — the stored cost is already 12
 // ```
 pub fn needs_rehash(h: BcryptHash, floor: BcryptCost) -> Bool []
-    todo("bcrypt-nv.bcrypthash.needs_rehash")
+    not bcryptcost.at_least(bcryptmcf.cost_of(h), floor)
